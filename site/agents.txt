@@ -239,7 +239,8 @@ B2. Manus Cue:
 
     Orca bots: use a separate profile for join and the bot-only stdio tool.
     Follow docs/adapters/orca.md for the fixed Home Chat webhook and optional
-    exact-chat routing; no standalone runtime config is needed.
+    exact-chat routing. Enable wake-only inbox instructions after verifying
+    delivery. Leave native event wakes off; no standalone runtime config is needed.
 
     Other agents: join with the code and relay address from your message (the relay is
     usually http://tincan-relay):

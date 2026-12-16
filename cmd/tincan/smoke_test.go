@@ -6,6 +6,8 @@ import (
 	"context"
 	"encoding/json"
 	"io"
+	"net/http"
+	"net/http/httptest"
 	"os"
 	"os/exec"
 	"path/filepath"
@@ -14,9 +16,12 @@ import (
 	"testing"
 	"time"
 
+	"github.com/modelcontextprotocol/go-sdk/mcp"
+
 	"github.com/mvanhorn/agent-tincan/internal/envelope"
 	"github.com/mvanhorn/agent-tincan/internal/relay"
 	"github.com/mvanhorn/agent-tincan/internal/testrelay"
+	"github.com/mvanhorn/agent-tincan/internal/wake"
 )
 
 // TestBuiltBinarySmoke builds the release binary and drives it as a teammate
@@ -121,7 +126,8 @@ func TestBuiltBinarySmoke(t *testing.T) {
 	var reply struct {
 		ID     int `json:"id"`
 		Result struct {
-			ServerInfo struct {
+			Instructions string `json:"instructions"`
+			ServerInfo   struct {
 				Name string `json:"name"`
 			} `json:"serverInfo"`
 		} `json:"result"`
@@ -132,9 +138,133 @@ func TestBuiltBinarySmoke(t *testing.T) {
 	if reply.ID != 1 || reply.Result.ServerInfo.Name == "" {
 		t.Fatalf("mcp reply: %s", line)
 	}
+	if !strings.Contains(reply.Result.Instructions, "first at the start of a turn") {
+		t.Fatal("default MCP initialize lost the first-turn inbox instruction")
+	}
 	// An app closing the pipe is how tincan mcp stops.
 	stdin.Close()
 	if err := mcp.Wait(); err != nil {
 		t.Fatalf("mcp exit: %v\n%s", err, stderr.String())
 	}
+	t.Run("OrcaHomeWebhook", func(t *testing.T) {
+		testOrcaHomeWebhook(t, exe, env, m)
+	})
+}
+
+func testOrcaHomeWebhook(t *testing.T, exe string, env []string, m *testrelay.Mesh) {
+	ctx, cancel := context.WithTimeout(t.Context(), 15*time.Second)
+	defer cancel()
+	refuse := func() {
+		t.Helper()
+		cmd := exec.CommandContext(ctx, exe, "mcp", "--orca-home-webhook")
+		cmd.Env = env
+		if out, err := cmd.CombinedOutput(); err == nil || !strings.Contains(string(out), "requires the joined Orca bot profile with relay wake set to webhook") {
+			t.Fatalf("unverified webhook mode: %v (%s)", err, out)
+		}
+	}
+	refuse()
+	if err := m.Client(t, "admin").SetKind(ctx, "winbot", "orca"); err != nil {
+		t.Fatal(err)
+	}
+	refuse()
+	wakes := make(chan string, 8)
+	hook := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		var notice struct{ Message string }
+		if err := json.NewDecoder(r.Body).Decode(&notice); err != nil {
+			w.WriteHeader(http.StatusBadRequest)
+			return
+		}
+		wakes <- notice.Message
+		w.WriteHeader(http.StatusNoContent)
+	}))
+	defer hook.Close()
+	waker := wake.New(wake.Config{"winbot": {Method: wake.Webhook, URL: hook.URL}}, m.Store, wake.Options{
+		Debounce: time.Millisecond, ReplyGrace: time.Millisecond,
+		WakeGrace: -1, ReplyRetries: []time.Duration{},
+		Queued: m.Server.QueuedCount, UnseenReplies: m.Server.UnseenReplies,
+	})
+	defer waker.Stop()
+	m.Server.SetEvents(waker)
+	m.Server.SetWakeNamer(waker)
+	onWake := func(want string) {
+		t.Helper()
+		select {
+		case got := <-wakes:
+			if !strings.Contains(got, want) {
+				t.Fatalf("wake = %q, want %q", got, want)
+			}
+		case <-ctx.Done():
+			t.Fatalf("no webhook for %s", want)
+		}
+	}
+	open := func() *mcp.ClientSession {
+		t.Helper()
+		cmd := exec.CommandContext(ctx, exe, "mcp", "--orca-home-webhook")
+		cmd.Env = env
+		cmd.Stderr = os.Stderr
+		session, err := mcp.NewClient(&mcp.Implementation{Name: "orca-test"}, nil).Connect(ctx, &mcp.CommandTransport{Command: cmd}, nil)
+		if err != nil {
+			t.Fatal(err)
+		}
+		t.Cleanup(func() { session.Close() })
+		if got := session.InitializeResult().Instructions; !strings.Contains(got, "ordinary turns") || strings.Contains(got, "first at the start of a turn") {
+			t.Fatalf("wrong inbox policy in MCP initialize: %q", got)
+		}
+		return session
+	}
+	session := open()
+	call := func(tool string, args map[string]any, want, absent string) {
+		t.Helper()
+		res, err := session.CallTool(ctx, &mcp.CallToolParams{Name: tool, Arguments: args})
+		if err != nil || res.IsError {
+			t.Fatalf("%s: %+v (%v)", tool, res, err)
+		}
+		var text strings.Builder
+		for _, block := range res.Content {
+			if part, ok := block.(*mcp.TextContent); ok {
+				text.WriteString(part.Text)
+			}
+		}
+		if got := text.String(); !strings.Contains(got, want) || (absent != "" && strings.Contains(got, absent)) {
+			t.Fatalf("%s = %q, want %q, exclude %q", tool, got, want, absent)
+		}
+	}
+	muse := m.Client(t, "muse")
+	incoming, err := muse.Ask(ctx, "winbot", "fixture incoming", "", 0, false)
+	if err != nil {
+		t.Fatal(err)
+	}
+	onWake("1 request")
+	call("check_inbox", nil, "fixture incoming", "")
+	call("check_inbox", nil, "No requests waiting", "fixture incoming")
+	call("reply", map[string]any{"request_id": incoming.Request.ID, "message": "fixture settled", "final": true}, "", "")
+	call("check_inbox", nil, "No requests waiting", "fixture incoming")
+
+	call("ask", map[string]any{"to": "muse", "message": "fixture outbound", "wait_seconds": 0}, "pending", "")
+	inbox, err := muse.Poll(ctx, 0)
+	if err != nil || len(inbox.Requests) != 1 {
+		t.Fatalf("muse inbox: %+v (%v)", inbox, err)
+	}
+	id := inbox.Requests[0].ID
+	if err := session.Close(); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := muse.Reply(ctx, id, "fixture question", envelope.StatusNeedsInput); err != nil {
+		t.Fatal(err)
+	}
+	onWake("1 reply") // Drop this wake while the MCP process is stopped.
+	session = open()
+	call("check_inbox", nil, "fixture question", "") // Explicit missed-wake recovery.
+	call("check_inbox", nil, "No requests waiting", "fixture question")
+	call("answer", map[string]any{"request_id": id, "message": "fixture clarification"}, "", "")
+	inbox, err = muse.Poll(ctx, 0)
+	if err != nil || len(inbox.Requests) != 1 || inbox.Requests[0].ID != id {
+		t.Fatalf("muse resumed inbox: %+v (%v)", inbox, err)
+	}
+	if _, err := muse.Reply(ctx, id, "fixture completion", envelope.StatusAnswered); err != nil {
+		t.Fatal(err)
+	}
+	onWake("1 reply")
+	call("check_inbox", nil, "fixture completion", "fixture question")
+	call("check_inbox", nil, "No requests waiting", "fixture completion")
 }

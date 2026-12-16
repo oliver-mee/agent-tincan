@@ -75,6 +75,8 @@ If ~/.local/bin/tincan-up.sh exists on this machine, run it at the start of ever
 {{if not .Gateway}}Keep the config path printed by tincan join: on macOS the CLI default is ~/Library/Application Support/tincan/client.json; on Linux it is ${XDG_CONFIG_HOME:-~/.config}/tincan/client.json. A TINCAN_CONFIG path in this kit is an explicit per-agent override, not the platform default. Use the same path for join, MCP, listeners and rejoin.{{end}}
 {{- if eq .Kind "vm-webhook"}}
 At the start of a regular turn, call check_inbox (or run tincan inbox) first to pick up waiting requests. On a webhook wake follow the inbox steps below instead.
+{{- else if eq .Kind "orca"}}
+If this bot uses a verified Home Chat webhook with --orca-home-webhook or a verified exact-chat bridge with --exact-claims, skip check_inbox on ordinary turns and follow the wake steps below. Until push delivery is verified, use the default first-turn inbox check.
 {{- else}}
 At the start of each turn and on any wake, call check_inbox (or run tincan inbox) first, before anything else, to pick up waiting requests.
 {{- end}}
@@ -148,7 +150,7 @@ The sandbox can sleep between runs. If the relay is unreachable, verify Tailscal
 {{- end -}}
 
 {{- define "instructions.orca" -}}
-For a Home Chat webhook wake, call check_inbox, handle each claimed request, and reply on its request ID.
+For a Home Chat webhook wake or explicit Home Chat inbox recovery, call check_inbox on this bot’s scoped tool. Handle requests and replies, including clarification questions. Stop checking when it returns empty. If you know the outgoing request ID, use get_reply directly.
 For an exact-chat bridge notice naming a request, run the tincan orca claim command from the notice in the calling chat's shell, with this bot's Tincan config. Follow the claim output for how to reply or acknowledge a task notice. Do not use the MCP claim tool or drain the inbox for an exact-chat notice. For a notice naming a reply, use get_reply for that ID.
 Run any fallback tincan commands with {{template "cfg" .}}and verify list_agents marks {{.Name}} as you before taking work.
 {{- end -}}
@@ -352,7 +354,7 @@ See docs/adapters/manus-cue.md.
 {{- define "setup.orca" -}}
 On the Orca host add a bot-specific stdio tool with orca bot tools add. Run tincan mcp --wake-socket=false --no-project with {{template "mcpenv" .}}; verify list_agents marks {{.Name}} as you in the bot chat.
 Paste the standing instructions. Set up an Orca webhook for the bot's Home Chat with a fixed inbox-check prompt, and configure {{.Name}} with method "webhook" on the relay. Keep the private webhook URL and secret out of chat and prompts.
-Test a real ask from another teammate; check webhook acceptance, the Home Chat turn, and Tincan's recorded reply separately. See docs/adapters/orca.md.
+Test a real ask and a late reply from another teammate. After verifying the Home Chat wake, add --orca-home-webhook to the bot tool command and reload it. Leave native event wakes off. See docs/adapters/orca.md.
 {{- end -}}
 
 {{- define "setup.claude-code" -}}

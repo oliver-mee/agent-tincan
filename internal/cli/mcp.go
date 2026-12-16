@@ -23,7 +23,7 @@ import (
 )
 
 func mcpCmd() *cobra.Command {
-	var channel, events, wakeSocket, shareTitle, noProject, exactClaims bool
+	var channel, events, wakeSocket, shareTitle, noProject, exactClaims, orcaHomeWebhook bool
 	var project string
 	cmd := &cobra.Command{
 		Use:   "mcp",
@@ -83,6 +83,23 @@ exclusive with --channel.`,
 			r, cfg, err := connect()
 			if err != nil {
 				return err
+			}
+			if orcaHomeWebhook {
+				me, err := orcaRelayProfile(runCtx, r, cfg.Agent)
+				if err != nil {
+					return err
+				}
+				if me.Kind != "orca" || me.Wake != "webhook" {
+					return fmt.Errorf("--orca-home-webhook requires the joined Orca bot profile with relay wake set to webhook")
+				}
+				// The fixed Home Chat must see its replies after MCP restarts.
+				r.SetSession("orca-home-webhook")
+				opts := []mcpserver.Option{
+					mcpserver.LocalFiles(client.AttachmentDir(cfg)),
+					mcpserver.Watch(mcpserver.NewBuildWatch(ownBinary(), Version)),
+					mcpserver.OrcaHomeInbox(),
+				}
+				return mcpserver.New(r, Version, opts...).Run(runCtx, mcpserver.StdioRecorded(rec))
 			}
 			t3ThreadID := strings.TrimSpace(os.Getenv("T3CODE_THREAD_ID"))
 			t3Routing := t3ThreadID != "" && t3LateReplyRoutingActive(client.ConfigPath(), cfg)
@@ -188,6 +205,12 @@ exclusive with --channel.`,
 	cmd.Flags().StringVar(&project, "project", "", "the project this session works in, instead of the git repository's directory name")
 	cmd.Flags().BoolVar(&noProject, "no-project", false, "tell the relay no project: this session takes asks naming one only after the fallback")
 	cmd.Flags().BoolVar(&exactClaims, "exact-claims", false, "require an explicit claim by ID instead of draining the inbox (for an Orca routing bridge)")
+	cmd.Flags().BoolVar(&orcaHomeWebhook, "orca-home-webhook", false, "use wake-only inbox instructions for an Orca bot with a verified Home Chat webhook; disable native wakes")
+	cmd.MarkFlagsMutuallyExclusive("orca-home-webhook", "channel")
+	cmd.MarkFlagsMutuallyExclusive("orca-home-webhook", "events")
+	cmd.MarkFlagsMutuallyExclusive("orca-home-webhook", "exact-claims")
+	cmd.MarkFlagsMutuallyExclusive("orca-home-webhook", "project")
+	cmd.MarkFlagsMutuallyExclusive("orca-home-webhook", "share-title")
 	cmd.MarkFlagsMutuallyExclusive("project", "no-project")
 	cmd.MarkFlagsMutuallyExclusive("channel", "events")
 	cmd.MarkFlagsMutuallyExclusive("channel", "exact-claims")
