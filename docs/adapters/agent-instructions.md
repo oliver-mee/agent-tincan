@@ -19,6 +19,8 @@ One exception to not asking: if a request would spend money or contact someone i
 <wake-specific lines: what a webhook, email, wait loop, channel, or command wake looks like for this agent>
 ```
 
+For Orca, skip ordinary-turn inbox checks only after verifying the [Home Chat webhook or exact-chat bridge](orca.md) and enabling its matching MCP flag. Use the wake or recovery instructions for that mode.
+
 ## Scripts and wrappers: --json
 
 An agent that drives the CLI from a script, rather than reading its text, can pass `--json` to `tincan ask`, `tincan get`, `tincan inbox` and `tincan wait`:
