@@ -1,8 +1,6 @@
 package t3bridge
 
 import (
-	"crypto/sha256"
-	"encoding/hex"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -79,13 +77,6 @@ func DiscoverProviders(home, t3Home string) ([]ProviderTarget, error) {
 		targets = append(targets, t)
 	}
 
-	type unmatchedAgy struct {
-		id          string
-		driver      string
-		displayName string
-	}
-	var unmatchedAgyInstances []unmatchedAgy
-
 	settingsPath := filepath.Join(t3Home, "userdata", "settings.json")
 	if raw, err := os.ReadFile(settingsPath); err == nil {
 		var sf t3SettingsFile
@@ -137,11 +128,8 @@ func DiscoverProviders(home, t3Home string) ([]ProviderTarget, error) {
 					Format:      "codex",
 				})
 			case "antigravity":
-				// T3 Code hashes each Antigravity providerInstanceId with SHA-256
-				// to form its isolated profile directory. Match the exact profile
-				// first so multiple instances (e.g. antigravity and antigravity-lauren)
-				// keep distinct labels.
-				if p, ok := antigravityProfileMCPConfig(t3Home, id); ok {
+				// Antigravity runs under T3-isolated profile directories.
+				for _, p := range discoverAntigravityMCPConfigs(t3Home) {
 					add(ProviderTarget{
 						InstanceID:  id,
 						Driver:      inst.Driver,
@@ -149,30 +137,17 @@ func DiscoverProviders(home, t3Home string) ([]ProviderTarget, error) {
 						ConfigPath:  p,
 						Format:      "mcpServers",
 					})
-				} else {
-					unmatchedAgyInstances = append(unmatchedAgyInstances, unmatchedAgy{
-						id:          id,
-						driver:      inst.Driver,
-						displayName: inst.DisplayName,
-					})
 				}
 			}
 		}
 	}
 
-	// Always include any remaining T3-isolated Antigravity profiles (for example
-	// legacy/custom profile hashes or installs without settings.json).
-	fallbackAgyID, fallbackAgyDriver, fallbackAgyName := "antigravity", "antigravity", "Antigravity (T3)"
-	if len(unmatchedAgyInstances) == 1 {
-		fallbackAgyID = unmatchedAgyInstances[0].id
-		fallbackAgyDriver = unmatchedAgyInstances[0].driver
-		fallbackAgyName = unmatchedAgyInstances[0].displayName
-	}
+	// Always include any T3-isolated Antigravity profiles even when settings.json omits providerInstances.
 	for _, p := range discoverAntigravityMCPConfigs(t3Home) {
 		add(ProviderTarget{
-			InstanceID:  fallbackAgyID,
-			Driver:      fallbackAgyDriver,
-			DisplayName: fallbackAgyName,
+			InstanceID:  "antigravity",
+			Driver:      "antigravity",
+			DisplayName: "Antigravity (T3)",
 			ConfigPath:  p,
 			Format:      "mcpServers",
 		})
@@ -192,23 +167,6 @@ func DiscoverProviders(home, t3Home string) ([]ProviderTarget, error) {
 	}
 
 	return targets, nil
-}
-
-func antigravityProfileMCPConfig(t3Home, instanceID string) (string, bool) {
-	id := strings.TrimSpace(instanceID)
-	if id == "" {
-		return "", false
-	}
-	sum := sha256.Sum256([]byte(id))
-	cfgDir := filepath.Join(t3Home, "userdata", "providers", "antigravity", hex.EncodeToString(sum[:]), "config")
-	cfgFile := filepath.Join(cfgDir, "mcp_config.json")
-	if _, err := os.Stat(cfgFile); err == nil {
-		return cfgFile, true
-	}
-	if st, err := os.Stat(cfgDir); err == nil && st.IsDir() {
-		return cfgFile, true
-	}
-	return "", false
 }
 
 func discoverAntigravityMCPConfigs(t3Home string) []string {
